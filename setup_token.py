@@ -52,7 +52,7 @@ def main() -> None:
     save(token)
     print(f"สำเร็จ เชื่อมกับบัญชี {info.get('fullname')} แล้ว")
     available = {f["name"] for f in info.get("functions", [])}
-    if missing := sorted(lms.READ_ONLY_FUNCTIONS - available):
+    if missing := sorted(lms.ALLOWED_FUNCTIONS - available):
         print("LMS ไม่ได้เปิดฟังก์ชันเหล่านี้ บาง tool จะใช้ไม่ได้: " + ", ".join(missing))
 
 

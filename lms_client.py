@@ -1,4 +1,4 @@
-"""ตัวเรียก Moodle Web Services แบบอ่านอย่างเดียว"""
+"""ตัวเรียก Moodle Web Services เฉพาะฟังก์ชันที่อนุญาต"""
 import html
 import io
 import os
@@ -27,8 +27,10 @@ _http = httpx.Client(
     follow_redirects=False,
 )
 
-# เรียกได้เฉพาะฟังก์ชันอ่านข้อมูลในรายการนี้ ฟังก์ชันส่งงานหรือแก้ข้อมูลจะถูกปฏิเสธ
-READ_ONLY_FUNCTIONS = frozenset({
+# เรียกได้เฉพาะฟังก์ชันในรายการนี้ สองตัวแรกใช้ส่งงาน ที่เหลืออ่านอย่างเดียว
+ALLOWED_FUNCTIONS = frozenset({
+    "core_files_get_unused_draft_itemid",
+    "mod_assign_save_submission",
     "core_webservice_get_site_info",
     "core_enrol_get_users_courses",
     "core_course_get_contents",
@@ -52,9 +54,9 @@ def load_token() -> str:
     return token
 
 
-def _post(url: str, data: dict) -> httpx.Response:
+def _post(url: str, data: dict, files: dict | None = None) -> httpx.Response:
     try:
-        r = _http.post(url, data=data)
+        r = _http.post(url, data=data, files=files)
     except httpx.HTTPError as e:
         raise LMSError(f"ติดต่อ LMS ไม่ได้ ({type(e).__name__})") from None
     if r.status_code != 200:
@@ -63,7 +65,7 @@ def _post(url: str, data: dict) -> httpx.Response:
 
 
 def call(function: str, token: str | None = None, **params):
-    if function not in READ_ONLY_FUNCTIONS:
+    if function not in ALLOWED_FUNCTIONS:
         raise LMSError(f"ไม่อนุญาตให้เรียก {function}")
     r = _post(f"{BASE_URL}/webservice/rest/server.php", {
         "wstoken": token or load_token(),
@@ -80,6 +82,20 @@ def call(function: str, token: str | None = None, **params):
             raise LMSError("token หมดอายุหรือถูกยกเลิก ให้รัน setup_token.py ใหม่")
         raise LMSError(f"{data.get('errorcode')}: {data.get('message')}")
     return data
+
+
+def upload(files: dict[str, bytes]) -> tuple[int, list[str]]:
+    """อัปโหลดเข้าพื้นที่ชั่วคราวของผู้ใช้ ยังไม่ถือว่าส่งงาน"""
+    r = _post(f"{BASE_URL}/webservice/upload.php", {"token": load_token(), "itemid": 0},
+              {f"file_{i}": item for i, item in enumerate(files.items())})
+    try:
+        data = r.json()
+    except ValueError:
+        raise LMSError("LMS ไม่ได้ตอบกลับเป็น JSON") from None
+    if not isinstance(data, list) or len(data) != len(files) or any("itemid" not in f for f in data):
+        reason = data.get("error") if isinstance(data, dict) else "ได้ไฟล์ไม่ครบ"
+        raise LMSError(f"อัปโหลดไม่สำเร็จ: {reason}")
+    return data[0]["itemid"], [f["filename"] for f in data]
 
 
 def clean(text: str | None) -> str:
