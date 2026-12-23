@@ -81,3 +81,7 @@ MCP server สำหรับอ่านข้อมูลและส่งง
     uv run test_submit.py
 
 `test_submit.py` ใช้ LMS จำลอง ไม่ส่งงานจริง
+
+## License
+
+[MIT](LICENSE)
