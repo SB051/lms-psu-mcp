@@ -65,6 +65,11 @@ def submit(*names, answer="ส่งงาน", assignment_id=7, during=lambda: 
         return None, shown
 
 
+FakeLMS(allowsubmissionsfromdate=86400)
+assert server.get_assignments(1)[0]["opens"] == "1970-01-02 07:00"
+FakeLMS(allowsubmissionsfromdate=0)
+assert server.get_assignments(1)[0]["opens"] is None
+
 fake = FakeLMS()
 result, shown = submit("a.pdf")
 assert result["success"] and fake.saved[0]["assignmentid"] == 7

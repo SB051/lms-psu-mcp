@@ -85,14 +85,15 @@ def _submission(assignment: dict) -> dict:
 
 @mcp.tool()
 def get_assignments(course_id: int) -> list[dict]:
-    """ดูงานทั้งหมดในวิชา พร้อมคำสั่งงาน ไฟล์แนบ กำหนดส่ง และสถานะการส่ง
+    """ดูงานทั้งหมดในวิชา พร้อมคำสั่งงาน ไฟล์แนบ เวลาเปิดรับ (opens) กำหนดส่ง (due) เวลาปิดรับ (closes) และสถานะการส่ง
 
     submission.status: submitted ส่งแล้ว, draft ฉบับร่างยังไม่ได้ส่ง, not_submitted ยังไม่ส่ง,
     reopened เปิดให้ส่งใหม่, no_online_submission ไม่ต้องส่งใน LMS, unknown เช็คไม่ได้
 
     ใช้ file_url กับ read_material ได้ ถ้าไม่มีคำสั่งงานหรือไฟล์แนบ โจทย์อาจอยู่ใน get_materials"""
     data = lms.call("mod_assign_get_assignments", **{"courseids[0]": course_id})
-    return [{"assignment_id": a["id"], "title": a["name"], "due": lms.when(a.get("duedate")),
+    return [{"assignment_id": a["id"], "title": a["name"],
+             "opens": lms.when(a.get("allowsubmissionsfromdate")), "due": lms.when(a.get("duedate")),
              "closes": lms.when(a.get("cutoffdate")), "description": lms.clean(a.get("intro")),
              "files": [{"name": f.get("filename"), "file_url": f.get("fileurl")}
                        for f in a.get("introattachments") or []],
