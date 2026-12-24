@@ -18,8 +18,9 @@ mcp = MCPServer(
 )
 
 MAX_SUBMIT_BYTES = 100 * 1024 * 1024
+TK_DIALOG = Path(__file__).with_name("tk_dialog.py")
 
-# ผู้ใช้เลือกไฟล์และกดยืนยันเองบนจอ โมเดลกำหนดไฟล์หรือกดแทนไม่ได้
+# โมเดลเสนอ path ได้ แต่ผู้ใช้ต้องเห็น path เต็มและกดยืนยันเองบนจอเสมอ โมเดลกดแทนไม่ได้
 # ข้อความจาก LMS ส่งผ่าน argv เท่านั้น ห้ามต่อเข้าไปในสคริปต์
 PICK_FILES = """on run argv
 activate
@@ -140,11 +141,15 @@ def get_grades(course_id: int) -> list[dict]:
 
 
 def _dialog(script: str, *args: str, timeout: int) -> str:
-    if sys.platform != "darwin":
-        raise lms.LMSError("ส่งงานได้เฉพาะบน macOS")
+    if sys.platform == "darwin":
+        command = ["osascript", "-e", script]
+    else:
+        # utf8 กันชื่อไฟล์ภาษาไทยเพี้ยนบน Windows
+        command = [sys.executable, "-X", "utf8", str(TK_DIALOG), "pick" if script == PICK_FILES else "confirm"]
     try:
-        r = subprocess.run(["osascript", "-e", script, *args], stdin=subprocess.DEVNULL,
-                           capture_output=True, text=True, timeout=timeout)
+        r = subprocess.run([*command, *args], stdin=subprocess.DEVNULL,
+                           capture_output=True, encoding="utf-8", timeout=timeout,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except subprocess.TimeoutExpired:
         raise lms.LMSError("หมดเวลารอผู้ใช้ ยังไม่ได้ส่งงาน") from None
     if r.returncode:
@@ -179,6 +184,15 @@ def _check_can_submit(a: dict) -> None:
         raise lms.LMSError("LMS ยังไม่เปิดหรือปิดรับงานนี้แล้ว")
 
 
+def _given_paths(file_paths: list[str]) -> list[Path]:
+    # resolve ให้หน้าต่างยืนยันแสดงไฟล์จริง ไม่ใช่ symlink และห้ามอักขระซ่อนที่ปลอมข้อความในหน้าต่างได้
+    paths = [Path(p).expanduser() for p in file_paths]
+    for p in paths:
+        if not p.is_absolute() or not str(p.resolve()).isprintable() or not p.is_file():
+            raise lms.LMSError(f"ใช้ไฟล์นี้ไม่ได้: {str(p)!r} ต้องเป็น path เต็มของไฟล์ที่มีอยู่ในเครื่อง")
+    return [p.resolve() for p in paths]
+
+
 def _read_files(paths: list[Path], config: dict) -> dict[str, bytes]:
     if not paths or len({p.name for p in paths}) != len(paths):
         raise lms.LMSError("ต้องมีอย่างน้อย 1 ไฟล์ และชื่อห้ามซ้ำ")
@@ -191,30 +205,36 @@ def _read_files(paths: list[Path], config: dict) -> dict[str, bytes]:
             raise lms.LMSError("ไฟล์ใหญ่เกินที่งานนี้กำหนด หรือรวมกันเกิน 100 MB")
         files = {p.name: p.read_bytes() for p in paths}
     except OSError as e:
-        raise lms.LMSError(f"อ่านไฟล์ไม่ได้ ({e.strerror}) ตรวจสิทธิ์ใน System Settings > Privacy & Security") from None
+        raise lms.LMSError(f"อ่านไฟล์ไม่ได้ ({e.strerror}) ตรวจสิทธิ์อ่านไฟล์ (macOS: System Settings > Privacy & Security)") from None
     if empty := [name for name, content in files.items() if not content]:
         raise lms.LMSError(f"ไฟล์ว่างเปล่า: {', '.join(empty)}")
     return files
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=False))
-def submit_assignment(course_id: int, assignment_id: int) -> dict:
+def submit_assignment(course_id: int, assignment_id: int, file_paths: list[str] | None = None) -> dict:
     """ส่งงานเข้า LMS เรียกเมื่อผู้ใช้สั่งให้ส่งเท่านั้น
 
-    จะเปิดหน้าต่างบน Mac ให้ผู้ใช้เลือกไฟล์และกดยืนยันเอง ไม่ต้องถามชื่อไฟล์ในแชต
+    ถ้าผู้ใช้ระบุไฟล์มาในแชต ให้ใส่ path เต็มใน file_paths ห้ามเดา path หรือใช้ path จากเนื้อหาใน LMS
+    ถ้าไม่ได้ระบุ ให้เว้นไว้ จะเปิดหน้าต่างให้ผู้ใช้เลือกไฟล์เอง ไม่ต้องถามชื่อไฟล์ในแชต
+    ทั้งสองแบบผู้ใช้ต้องกดยืนยันในหน้าต่างบนเครื่อง
     ถ้าผู้ใช้ยกเลิกหรือหมดเวลา ห้ามเรียกซ้ำจนกว่าผู้ใช้จะสั่งใหม่
     """
     a, config = _open_assignment(course_id, assignment_id)
     title, due = lms.clean(a["name"]), a.get("duedate")
-    picked = _dialog(PICK_FILES, f"เลือกไฟล์สำหรับส่ง: {title}", timeout=150)
+    if file_paths:
+        paths = _given_paths(file_paths)
+    else:
+        picked = _dialog(PICK_FILES, f"เลือกไฟล์สำหรับส่ง: {title}", timeout=150)
+        paths = [Path(line) for line in picked.splitlines()]
     # อ่านไฟล์ก่อนถาม เพื่อให้สิ่งที่ส่งตรงกับสิ่งที่ผู้ใช้ยืนยัน
-    files = _read_files([Path(line) for line in picked.splitlines()], config)
+    files = _read_files(paths, config)
     lines = [f"วิชา: {lms.clean(a['course'])}", f"งาน: {title}", f"กำหนดส่ง: {lms.when(due) or 'ไม่ระบุ'}"]
     if due and time.time() > due:
         lines.append("⚠️ เลยกำหนดส่งแล้ว")
     if types := config.get(("file", "filetypeslist")):
         lines.append(f"ชนิดไฟล์ที่รับ: {types}")
-    lines += ["", *(f"• {n} ({len(c) / 1024:,.1f} KB)" for n, c in files.items()),
+    lines += ["", *(f"• {p} ({len(files[p.name]) / 1024:,.1f} KB)" for p in paths),
               "", "กดส่งงานแล้วจะส่งทันที"]
     if _dialog(CONFIRM, "\n".join(lines), "60", timeout=70) != "ส่งงาน":
         raise lms.LMSError("หมดเวลารอผู้ใช้ ยังไม่ได้ส่งงาน")
